@@ -64,6 +64,24 @@
   .linkbox{word-break:break-all;font-size:14px;color:var(--muted);background:#0b1222;border-radius:12px;padding:10px;margin-top:8px}
   ol{padding-left:22px;line-height:1.5}
   .sound-btn{background:var(--green);color:#052e16;font-size:20px}
+  .vidwrap canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;display:none}
+  .vidwrap canvas.on{display:block}
+  .vidwrap .overlay-msg{z-index:2}
+  .vidwrap.max{position:fixed;inset:0;z-index:40;border-radius:0;aspect-ratio:auto;margin:0}
+  .vidwrap .exitmax{display:none;position:absolute;top:calc(10px + env(safe-area-inset-top));right:10px;z-index:3;width:auto;
+    padding:10px 14px;font-size:15px;background:rgba(30,41,59,.85);border:1px solid var(--line)}
+  .vidwrap.max .exitmax{display:block}
+  body.maxview #noiseAlert{position:fixed;top:calc(10px + env(safe-area-inset-top));left:10px;right:90px;z-index:45}
+  .subopts{display:none;padding:4px 0 0 0}
+  .subopts.on{display:block}
+  #nlight{position:fixed;inset:0;z-index:60;display:none;background:#000}
+  #nlight.on{display:block}
+  #nlight .ctl{position:absolute;left:12px;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));background:rgba(0,0,0,.55);
+    border-radius:18px;padding:12px;color:#a8a29e}
+  #nlight .ctl.hide{display:none}
+  #nlight .ctl button{background:rgba(41,37,36,.9);color:#d6d3d1;border:1px solid #44403c;font-size:17px;padding:12px;margin:5px 0}
+  #nlight .ctl button.sel{background:#78350f;color:#fde68a}
+  #nlight .lvl{text-align:center;font-size:15px;margin:4px 0}
 </style>
 </head>
 <body>
@@ -115,7 +133,14 @@
     <div class="muted small" style="margin:6px 0">Sound in the room</div>
     <div class="meter"><div class="fill" id="camMeter"></div></div>
   </div>
-  <button id="dimBtn">Dim screen (keeps camera on)</button>
+  <div class="row">
+    <button id="dimBtn">Dim screen</button>
+    <button id="nlBtn" style="background:#b45309">Night light</button>
+  </div>
+  <div class="card">
+    <label class="tog">Low-light mode (brighter, slower picture) <input type="checkbox" id="lowLightTog" checked></label>
+    <div class="small muted" id="lowLightNote"></div>
+  </div>
   <div class="row">
     <button class="secondary" id="flipBtn">Switch camera</button>
     <button class="secondary" id="shareBtn">Share watch link</button>
@@ -144,7 +169,9 @@
   <div class="alert" id="noiseAlert">Noise in the kids' room</div>
   <div class="vidwrap" id="remoteWrap">
     <video id="remoteVid" playsinline autoplay muted></video>
+    <canvas id="nvCanvas"></canvas>
     <div class="overlay-msg" id="remoteMsg">Connecting to the camera…</div>
+    <button class="exitmax" id="exitMax">Close</button>
   </div>
   <button class="sound-btn" id="soundBtn">🔊 Tap to turn sound on</button>
   <div class="card">
@@ -155,7 +182,14 @@
   </div>
   <div class="card">
     <label class="tog">Beep on my phone when there is noise <input type="checkbox" id="beepTog" checked></label>
-    <label class="tog">Night boost (brighter picture) <input type="checkbox" id="nightTog"></label>
+    <label class="tog">Night vision (see in the dark) <input type="checkbox" id="nightTog" checked></label>
+    <div class="subopts on" id="nvOpts">
+      <label class="tog">Automatic brightness <input type="checkbox" id="nvAuto" checked></label>
+      <div class="small muted" id="nvStrLbl">Boost strength</div>
+      <input type="range" id="nvStr" min="1" max="8" step="1" value="4">
+      <label class="tog">Black and white (clearer in the dark) <input type="checkbox" id="nvGray" checked></label>
+      <label class="tog">Smooth out grain <input type="checkbox" id="nvSmooth" checked></label>
+    </div>
     <label class="tog">Keep my screen on <input type="checkbox" id="wakeTog" checked></label>
   </div>
   <div class="row">
@@ -164,6 +198,16 @@
   </div>
 </section>
 
+<div id="nlight">
+  <div class="ctl" id="nlCtl">
+    <div class="lvl" id="nlLvl">Brightness 3 of 10</div>
+    <div class="row"><button id="nlMinus">Dimmer</button><button id="nlPlus">Brighter</button></div>
+    <div class="row"><button id="nlWarm" class="sel">Warm white</button><button id="nlRed">Soft red</button></div>
+    <button id="nlFront">Use front camera (screen lights the kids)</button>
+    <button id="nlExit">Turn off night light</button>
+    <div class="small" style="text-align:center;margin-top:4px">Tap the light twice to hide or show these buttons</div>
+  </div>
+</div>
 <div id="dim"><div class="t" id="dimText">Camera is on<br>Tap twice to wake the screen</div></div>
 
 <script>
@@ -304,6 +348,7 @@ $('startCam').addEventListener('click', function(){
     $('camCodeLive').textContent = cam.code;
     $('watchLink').textContent = watchUrl(cam.code);
     attachLocal();
+    applyLowLight();
     setupMeter();
     show('camLive');
     requestWake().then(function(ok){
@@ -336,6 +381,37 @@ function attachLocal(){
   var vt = cam.stream.getVideoTracks()[0];
   if (vt) vt.onended = function(){ cam.checkTracks(); };
 }
+
+/* Low-light: ask the camera for more exposure where the browser allows it (mostly Android Chrome),
+   and fewer frames per second so each frame can gather more light (works on iPhone too). */
+function applyLowLight(){
+  var t = cam.stream && cam.stream.getVideoTracks()[0];
+  var note = $('lowLightNote');
+  if (!t || !t.applyConstraints) { note.textContent = ''; return; }
+  var on = $('lowLightTog').checked;
+  var caps = {};
+  try { caps = t.getCapabilities ? (t.getCapabilities() || {}) : {}; } catch(e){ caps = {}; }
+  var adv = {}, extra = false;
+  if (caps.exposureMode && caps.exposureMode.indexOf('continuous') >= 0) adv.exposureMode = 'continuous';
+  if (caps.whiteBalanceMode && caps.whiteBalanceMode.indexOf('continuous') >= 0) adv.whiteBalanceMode = 'continuous';
+  if (caps.exposureCompensation && typeof caps.exposureCompensation.max === 'number') {
+    var ec = caps.exposureCompensation;
+    adv.exposureCompensation = on ? ec.max : Math.max(ec.min, Math.min(ec.max, 0));
+    extra = on;
+  }
+  var fr = on ? 10 : 15;
+  var base = { frameRate: { ideal: fr, max: fr + 2 } };
+  var withAdv = { frameRate: base.frameRate };
+  if (Object.keys(adv).length) withAdv.advanced = [adv];
+  t.applyConstraints(withAdv).then(function(){
+    note.textContent = on ? (extra ? 'Brighter exposure and slower frames are on.' : 'Slower frames are on for more light. This phone does not let the page raise exposure.') : '';
+  }).catch(function(){
+    t.applyConstraints(base).then(function(){
+      note.textContent = on ? 'Slower frames are on for more light.' : '';
+    }).catch(function(){ note.textContent = ''; });
+  });
+}
+$('lowLightTog').addEventListener('change', applyLowLight);
 
 function setupMeter(){
   if (!cam.audioCtx) return;
@@ -531,6 +607,8 @@ function restartMedia(facing){
   .then(function(ns){
     cam.stream = ns; cam.facing = facing;
     attachLocal();
+    applyLowLight();
+    updateFrontBtn();
     if (cam.analyser) { cam.analyser = null; setupMeter(); }
     replaceTracksEverywhere(ns);
     // viewers that had no working call get a fresh one
@@ -574,6 +652,49 @@ $('dim').addEventListener('click', function(){
   lastTap = now;
 });
 
+/* night light: a soft glow instead of a black screen */
+var NL_COLORS = { warm: [255, 176, 96], red: [255, 48, 24] };
+var nl = { level: Number(lsGet('kidsmon_nl_level') || 3), color: lsGet('kidsmon_nl_color') || 'warm', hideT: null, lastTap: 0 };
+function nlPaint(){
+  var c = NL_COLORS[nl.color] || NL_COLORS.warm;
+  var a = [0.03, 0.06, 0.1, 0.16, 0.24, 0.34, 0.46, 0.6, 0.78, 1][nl.level - 1];
+  $('nlight').style.background = 'rgb(' + Math.round(c[0]*a) + ',' + Math.round(c[1]*a) + ',' + Math.round(c[2]*a) + ')';
+  $('nlLvl').textContent = 'Brightness ' + nl.level + ' of 10';
+  $('nlWarm').className = nl.color === 'warm' ? 'sel' : '';
+  $('nlRed').className = nl.color === 'red' ? 'sel' : '';
+  lsSet('kidsmon_nl_level', String(nl.level)); lsSet('kidsmon_nl_color', nl.color);
+}
+function nlShowCtl(){
+  $('nlCtl').classList.remove('hide');
+  clearTimeout(nl.hideT);
+  nl.hideT = setTimeout(function(){ $('nlCtl').classList.add('hide'); }, 8000);
+}
+function updateFrontBtn(){
+  $('nlFront').textContent = cam.facing === 'user' ? 'Front camera is on' : 'Use front camera (screen lights the kids)';
+}
+$('nlBtn').addEventListener('click', function(){
+  nl.level = Math.max(1, Math.min(10, nl.level || 3));
+  nlPaint(); updateFrontBtn();
+  $('nlight').classList.add('on');
+  nlShowCtl();
+  if (wantWake && !wakeLock) requestWake();
+});
+$('nlight').addEventListener('click', function(e){
+  if (e.target !== this) return;
+  var now = Date.now();
+  if (now - nl.lastTap < 450) {
+    if ($('nlCtl').classList.contains('hide')) nlShowCtl(); else $('nlCtl').classList.add('hide');
+  }
+  nl.lastTap = now;
+});
+$('nlCtl').addEventListener('click', function(e){ e.stopPropagation(); nlShowCtl(); });
+$('nlMinus').addEventListener('click', function(){ nl.level = Math.max(1, nl.level - 1); nlPaint(); });
+$('nlPlus').addEventListener('click', function(){ nl.level = Math.min(10, nl.level + 1); nlPaint(); });
+$('nlWarm').addEventListener('click', function(){ nl.color = 'warm'; nlPaint(); });
+$('nlRed').addEventListener('click', function(){ nl.color = 'red'; nlPaint(); });
+$('nlFront').addEventListener('click', function(){ if (cam.active && cam.facing !== 'user') restartMedia('user'); });
+$('nlExit').addEventListener('click', function(){ $('nlight').classList.remove('on'); clearTimeout(nl.hideT); });
+
 $('stopCam').addEventListener('click', function(){
   if (!confirmStop()) return;
   stopCamera();
@@ -592,6 +713,7 @@ function stopCamera(){
   cam.audioCtx = null; cam.analyser = null;
   $('localVid').srcObject = null;
   $('dim').classList.remove('on');
+  $('nlight').classList.remove('on');
   releaseWake();
 }
 
@@ -622,6 +744,7 @@ function beginWatch(code){
   if ($('wakeTog').checked) requestWake();
   watchStartPeer();
   watch.timers.push(setInterval(watchTick, 2500));
+  nvApply();
 }
 
 function watchStartPeer(){
@@ -808,18 +931,88 @@ $('soundBtn').addEventListener('click', function(){
 });
 $('noiseAlert').addEventListener('click', function(){ this.classList.remove('on'); });
 
-$('nightTog').addEventListener('change', function(){
-  $('remoteVid').style.filter = this.checked ? 'brightness(1.9) contrast(1.25)' : '';
-});
+/* night vision: draw the video to a canvas and brighten it with gain, gamma and frame averaging */
+var nv = { raf: 0, lastT: 0, acc: null, gain: 4, lut: new Uint8ClampedArray(256), lutGain: -1, lutGray: null, cvs: $('nvCanvas') };
+nv.ctx = nv.cvs.getContext('2d', { willReadFrequently: true });
+function nvBuildLut(gain){
+  var bp = 1; // ignore the darkest sensor noise
+  for (var i=0;i<256;i++){
+    var v = Math.max(0, i - bp) / 255;
+    v = Math.min(1, v * gain);
+    v = Math.pow(v, 0.72);
+    v = (v - 0.5) * 1.12 + 0.5;
+    nv.lut[i] = Math.round(Math.max(0, Math.min(1, v)) * 255);
+  }
+  nv.lutGain = gain;
+}
+function nvFrame(t){
+  nv.raf = requestAnimationFrame(nvFrame);
+  if (t - nv.lastT < 66) return; // about 15 frames a second is plenty
+  nv.lastT = t;
+  var v = $('remoteVid');
+  if (!nv.ctx || !v.videoWidth || v.readyState < 2) return;
+  var W = Math.min(480, v.videoWidth), H = Math.max(1, Math.round(W * v.videoHeight / v.videoWidth));
+  if (nv.cvs.width !== W || nv.cvs.height !== H) { nv.cvs.width = W; nv.cvs.height = H; nv.acc = null; }
+  var ctx = nv.ctx;
+  try { ctx.drawImage(v, 0, 0, W, H); } catch(e){ return; }
+  var img;
+  try { img = ctx.getImageData(0, 0, W, H); } catch(e){ return; }
+  var d = img.data, len = d.length, i;
+  var gray = $('nvGray').checked, smooth = $('nvSmooth').checked;
+  if (smooth) {
+    var acc = nv.acc;
+    if (!acc || acc.length !== len) { acc = nv.acc = new Float32Array(len); for (i=0;i<len;i++) acc[i] = d[i]; }
+    else { for (i=0;i<len;i+=4){ acc[i] += (d[i]-acc[i])*0.4; acc[i+1] += (d[i+1]-acc[i+1])*0.4; acc[i+2] += (d[i+2]-acc[i+2])*0.4; d[i]=acc[i]; d[i+1]=acc[i+1]; d[i+2]=acc[i+2]; } }
+  } else nv.acc = null;
+  var gain;
+  if ($('nvAuto').checked) {
+    var sum = 0, cnt = 0;
+    for (i=0;i<len;i+=64){ sum += d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11; cnt++; }
+    var mean = sum / Math.max(1, cnt);
+    var target = Math.max(1, Math.min(20, 100 / (mean + 0.5)));
+    nv.gain += (target - nv.gain) * 0.15;
+    gain = nv.gain;
+  } else {
+    gain = 1 + (Number($('nvStr').value) - 1) * 1.6; // 1x .. about 12x
+    nv.gain = gain;
+  }
+  if (Math.abs(gain - nv.lutGain) / Math.max(nv.lutGain, 0.01) > 0.02) nvBuildLut(gain);
+  var lut = nv.lut;
+  if (gray) {
+    for (i=0;i<len;i+=4){ var y = lut[(d[i]*77 + d[i+1]*150 + d[i+2]*29) >> 8]; d[i]=y; d[i+1]=y; d[i+2]=y; }
+  } else {
+    for (i=0;i<len;i+=4){ d[i]=lut[d[i]]; d[i+1]=lut[d[i+1]]; d[i+2]=lut[d[i+2]]; }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function nvApply(){
+  var on = $('nightTog').checked;
+  $('nvOpts').classList.toggle('on', on);
+  $('nvCanvas').classList.toggle('on', on && watch.active);
+  $('nvStr').disabled = $('nvAuto').checked;
+  $('nvStrLbl').textContent = $('nvAuto').checked ? 'Boost strength (set by automatic brightness)' : 'Boost strength ' + $('nvStr').value + ' of 8';
+  if (on && watch.active) { if (!nv.raf) nv.raf = requestAnimationFrame(nvFrame); }
+  else if (nv.raf) { cancelAnimationFrame(nv.raf); nv.raf = 0; }
+  lsSet('kidsmon_nv', JSON.stringify({ on: on, auto: $('nvAuto').checked, str: $('nvStr').value, gray: $('nvGray').checked, smooth: $('nvSmooth').checked }));
+}
+(function(){
+  try {
+    var o = JSON.parse(lsGet('kidsmon_nv') || 'null');
+    if (o) { $('nightTog').checked = !!o.on; $('nvAuto').checked = !!o.auto; $('nvStr').value = o.str || '4'; $('nvGray').checked = !!o.gray; $('nvSmooth').checked = !!o.smooth; }
+  } catch(e){}
+})();
+['nightTog','nvAuto','nvGray','nvSmooth'].forEach(function(id){ $(id).addEventListener('change', nvApply); });
+$('nvStr').addEventListener('input', nvApply);
+nvApply();
 $('wakeTog').addEventListener('change', function(){
   if (this.checked) requestWake(); else releaseWake();
 });
-$('fsBtn').addEventListener('click', function(){
-  var w = $('remoteWrap'), v = $('remoteVid');
-  if (w.requestFullscreen) w.requestFullscreen().catch(function(){ if (v.webkitEnterFullscreen) v.webkitEnterFullscreen(); });
-  else if (w.webkitRequestFullscreen) w.webkitRequestFullscreen();
-  else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
-});
+function setMax(on){
+  $('remoteWrap').classList.toggle('max', on);
+  document.body.classList.toggle('maxview', on);
+}
+$('fsBtn').addEventListener('click', function(){ setMax(true); });
+$('exitMax').addEventListener('click', function(e){ e.stopPropagation(); setMax(false); });
 $('leaveBtn').addEventListener('click', function(){
   stopWatch();
   show('home');
@@ -832,6 +1025,8 @@ function stopWatch(){
   if (watch.peer) { try { watch.peer.destroy(); } catch(e){} watch.peer = null; }
   $('remoteVid').srcObject = null;
   $('noiseAlert').classList.remove('on');
+  nvApply();
+  setMax(false);
   releaseWake();
 }
 
